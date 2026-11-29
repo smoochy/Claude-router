@@ -8,6 +8,7 @@ This fork's own sections use the upstream version plus a `-smoo.<n>` prerelease 
 ## [Unreleased]
 
 ### Changed
+- Merged upstream v0.4.1 into the fork (released as `0.4.1-smoo.10`). The fork already carried the upstream fixes in its own `0.4.0-smoo.*` sections, so the merge keeps the fork's side of every conflict and takes only the upstream `hono` ^4.13.21 and `@hono/node-server` ^2.1.11 bumps.
 - CI workflows use `actions/checkout@v7`, `actions/setup-node@v7` and `actions/upload-artifact@v7`, which run on Node 24, so the Node 20 deprecation annotation on the publish run is gone.
 
 ## [0.4.1] — 2026-11-23
