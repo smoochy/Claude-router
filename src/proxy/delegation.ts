@@ -71,7 +71,7 @@ import path from 'node:path';
 /** The tools that spawn a subagent; `Task` is the Agent tool's older name. */
 export const DISPATCH_TOOL_NAMES: ReadonlySet<string> = new Set(['Agent', 'Task']);
 
-// Refreshed for #6210: since (at least) Claude Code 2.1.355 the restriction also ships as one paragraph of the Agent tool's *description*, for every model, not only in `system` (wire-captured). Prefix match on the bold opening sentence: the rest of the paragraph is its rationale and goes with it.
+// Since (at least) Claude Code 2.1.355 the restriction also ships as one paragraph of the Agent tool's *description*, for every model, not only in `system` (wire-captured). Prefix match on the bold opening sentence: the rest of the paragraph is its rationale and goes with it.
 const SPAWN_PARAGRAPH_PREFIX = '**Do not spawn agents unless the user asks.**';
 
 /**
