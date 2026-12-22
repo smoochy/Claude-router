@@ -7,6 +7,8 @@ This fork's own sections use the upstream version plus a `-smoo.<n>` prerelease 
 
 ## [Unreleased]
 
+## [0.4.1-smoo.11] - 2026-12-22
+
 ### Added
 - Automatic model updates, on by default: the proxy routes each tier to the newest active model of its family on the published list, read at start and every hour, without a restart. The configured id is the floor. `autoUpdateModels: false` or `{ "opus": false }` in `config.json` switches it off. Provider `anthropic` only; routed requests only.
 - An automatic model that the API refuses with 400, 403 or 404 is retried once on the floor id; after a 403 or 404 it is skipped until the next successful refresh.
