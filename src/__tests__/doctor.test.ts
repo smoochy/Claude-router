@@ -34,7 +34,12 @@ function probes(overrides: Partial<DoctorProbes> = {}): DoctorProbes {
     isStatuslineConfigured: () => true,
     policyPluginInstalled: () => true,
     modelListCacheAgeDays: () => undefined,
-    staleTierIds: async () => [],
+    cachedTierModels: () => ({
+      haiku: { model: 'claude-haiku-5-5', auto: true },
+      sonnet: { model: 'claude-sonnet-5-5', auto: true },
+      opus: { model: 'claude-opus-5-5', auto: false },
+      fable: { model: 'claude-fable-5-1', auto: true },
+    }),
     delegationPatternsStale: () => undefined,
     ...overrides,
   };
@@ -193,24 +198,20 @@ describe('runDiagnostics', () => {
     assert.equal(withoutCache.some((x) => /Model-list cache/.test(x.label)), false);
   });
 
-  it('warns, without failing, on a stale tier id', async () => {
-    const diagnostics = await runDiagnostics(
-      OPTIONS,
-      probes({ staleTierIds: async () => [{ tier: 'opus', id: 'claude-opus-5', replacement: 'claude-opus-5-5' }] }),
-    );
-    const d = find(diagnostics, /Stale tier/);
-    assert.equal(d.ok, false);
-    assert.equal(d.warnOnly, true);
-    assert.match(d.label, /opus="claude-opus-5".*claude-opus-5-5/);
-    assert.equal(failureCount(diagnostics), 0);
+  it('shows the running proxy tier models with automatic or pinned', async () => {
+    const tierModels = {
+      haiku: { model: 'claude-haiku-6', auto: true },
+      sonnet: { model: 'claude-sonnet-6', auto: true },
+      opus: { model: 'claude-opus-5-5', auto: false },
+      fable: { model: 'claude-fable-5-1', auto: true },
+    };
+    const d = find(await runDiagnostics(OPTIONS, probes({ checkHealth: async () => ({ ...HEALTHY, tierModels }) })), /^Tier models/);
+    assert.match(d.label, /^Tier models: haiku=claude-haiku-6 \(automatic\).*opus=claude-opus-5-5 \(pinned\)/);
   });
 
-  it('reports ok when every tier id resolves, and says nothing when there is nothing to check', async () => {
-    const ok = await runDiagnostics(OPTIONS, probes({ staleTierIds: async () => [] }));
-    assert.match(find(ok, /stale former default/).label, /No tier id/);
-
-    const skipped = await runDiagnostics(OPTIONS, probes({ staleTierIds: async () => undefined }));
-    assert.equal(skipped.some((x) => /stale former default|Stale tier/.test(x.label)), false);
+  it('calculates the tier models from the cache without a running proxy, and says so', async () => {
+    const d = find(await runDiagnostics(OPTIONS, probes({ checkHealth: async () => null })), /^Tier models/);
+    assert.match(d.label, /calculated from the cached list.*sonnet=claude-sonnet-5-5 \(automatic\)/);
   });
 
   it('warns, without failing, when the delegation-blocker patterns look stale', async () => {

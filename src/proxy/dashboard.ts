@@ -1,4 +1,5 @@
 import { emptyTotals, foldOutcome } from '../totals.js';
+import type { ModelPricing } from '../types.js';
 import { DISPLAY_TIERS, DEFAULT_MODELS, DEFAULT_PRICING, counterfactualCents, type DisplayTier } from '../models.js';
 import { savedCentsDisplay, usd } from './format.js';
 import { lookupSessionTitle } from './session-names.js';
@@ -434,8 +435,8 @@ export function savedTipLines(t: LifetimeStats): string[] {
   return lines;
 }
 
-/** `opusModel` is the effective `config.tiers.opus`; defaults to the compiled-in one. */
-export function renderDashboard(history: RouteEvent[], lifetime?: LifetimeStats, filters: DashboardFilters = {}, opusModel: string = DEFAULT_MODELS.opus, version?: string): string {
+/** `opusModel` is the live opus tier id and `pricing` the active table; both default to the compiled-in ones. */
+export function renderDashboard(history: RouteEvent[], lifetime?: LifetimeStats, filters: DashboardFilters = {}, opusModel: string = DEFAULT_MODELS.opus, version?: string, pricing: Record<string, ModelPricing> = DEFAULT_PRICING): string {
   const filtered = filterHistory(history, filters);
   const totals = emptyTotals();
   for (const e of filtered) foldOutcome(totals, e);
@@ -459,7 +460,7 @@ export function renderDashboard(history: RouteEvent[], lifetime?: LifetimeStats,
     ['Share of coordinator turns that called the Agent tool.', `${dispatched} of ${turns} coordinator turns${nested > 0 ? `, ${nested} nested` : ''}`],
   );
   const allOpus = totals.tokens.input + totals.tokens.output > 0
-    ? counterfactualCents(totals.tokens, opusModel, DEFAULT_PRICING)
+    ? counterfactualCents(totals.tokens, opusModel, pricing)
     : 0;
   const counterfactualCard = statCard(
     'vs All-Opus',

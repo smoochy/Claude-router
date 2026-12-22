@@ -53,6 +53,45 @@ export interface ExecuteRouteOptions {
   fallbackOnRateLimit: boolean;
   /** Per-request SDK options forwarded to every create call (e.g. the anthropic-beta header). */
   requestOptions?: { headers: Record<string, string> };
+  /** Retry an automatically chosen model on its floor id when the API rejects it. The library does not pass it. */
+  floor?: FloorRetry;
+}
+
+export interface FloorRetry {
+  /** Configured (or default) id per tier. A sent id that differs from it was chosen automatically. */
+  models: Record<Tier, string>;
+  /** Called after a 403/404 once the floor id has answered, so the id is skipped from now on. */
+  onReject?: (model: string) => void;
+}
+
+/**
+ * Run one API call, repeating it once on the floor id when an automatic model is
+ * rejected (400/403/404). If the floor fails too, the original error is thrown.
+ */
+export async function withFloor<T>(
+  tier: Tier,
+  model: string,
+  floor: FloorRetry | undefined,
+  call: (model: string) => Promise<T>,
+): Promise<{ value: T; model: string }> {
+  try {
+    return { value: await call(model), model };
+  } catch (err) {
+    // Numeric status, not instanceof: provider SDKs ship their own error classes.
+    const status = (err as { status?: unknown } | null)?.status;
+    const floorModel = floor?.models[tier];
+    if (!floorModel || floorModel === model || (status !== 400 && status !== 403 && status !== 404)) throw err;
+    console.warn(`[claude-router] ${model} rejected with ${status}; retrying ${tier} with ${floorModel}`);
+    let value: T;
+    try {
+      value = await call(floorModel);
+    } catch {
+      throw err;
+    }
+    // A 400 can be one unusual request, so it never takes the model out for everyone.
+    if (status !== 400) floor.onReject?.(model);
+    return { value, model: floorModel };
+  }
 }
 
 export interface StreamRouteResult {
@@ -106,16 +145,20 @@ export async function executeRoute(
   const ceiling = Math.max(startIndex, TIER_ORDER.indexOf(ESCALATION_CEILING));
   let lastError: unknown;
 
+  const create = (tier: Tier) =>
+    withFloor(tier, models[tier], opts.floor, (model) =>
+      client.messages.create(
+        normalizeParamsForTier({ ...apiParams, model }, tier) as Anthropic.MessageCreateParamsNonStreaming,
+        opts.requestOptions,
+      ),
+    );
+
   for (let i = startIndex; i <= ceiling; i++) {
     const tier = TIER_ORDER[i]!;
-    const model = models[tier];
     const fallbackUsed = i !== startIndex;
 
     try {
-      const response = await client.messages.create(
-        normalizeParamsForTier({ ...apiParams, model }, tier) as Anthropic.MessageCreateParamsNonStreaming,
-        opts.requestOptions,
-      );
+      const { value: response, model } = await create(tier);
 
       // Escalate only on the originally-classified tier's first response — never
       // after a rate-limit walk-up, which has already moved us up a tier.
@@ -123,20 +166,13 @@ export async function executeRoute(
       if (decision.retry && !fallbackUsed) {
         const escalated = nextTier(tier);
         if (escalated) {
-          const escalatedModel = models[escalated];
           // Escalation is best-effort: if the escalated call fails (e.g. its
           // tier is rate-limited), serve the truncated/refused-but-real original
           // rather than letting the error escape into the outer catch, where a
           // RateLimitError would discard the response we already have and
           // re-walk the tiers.
           try {
-            const retryResponse = await client.messages.create(
-              normalizeParamsForTier(
-                { ...apiParams, model: escalatedModel },
-                escalated,
-              ) as Anthropic.MessageCreateParamsNonStreaming,
-              opts.requestOptions,
-            );
+            const { value: retryResponse, model: escalatedModel } = await create(escalated);
             return {
               response: retryResponse,
               tier: escalated,

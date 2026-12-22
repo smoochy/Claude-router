@@ -7,6 +7,17 @@ This fork's own sections use the upstream version plus a `-smoo.<n>` prerelease 
 
 ## [Unreleased]
 
+### Added
+- Automatic model updates, on by default: the proxy routes each tier to the newest active model of its family on the published list, read at start and every hour, without a restart. The configured id is the floor. `autoUpdateModels: false` or `{ "opus": false }` in `config.json` switches it off. Provider `anthropic` only; routed requests only.
+- An automatic model that the API refuses with 400, 403 or 404 is retried once on the floor id; after a 403 or 404 it is skipped until the next successful refresh.
+- `/health` reports `tierModels` and `doctor` shows the model per tier with automatic or pinned.
+
+### Removed
+- The former-default tier replacement: `start` no longer swaps old default ids, `install` no longer rewrites them in `config.json`, and `doctor` no longer reports stale ids. On Vertex, an old default id now stays as configured.
+
+### Fixed
+- `stats` and the dashboard's all-opus comparison use the active price table instead of the built-in one.
+
 ### Changed
 - Merged upstream v0.4.1 into the fork (released as `0.4.1-smoo.10`). The fork already carried the upstream fixes in its own `0.4.0-smoo.*` sections, so the merge keeps the fork's side of every conflict and takes only the upstream `hono` ^4.13.21 and `@hono/node-server` ^2.1.11 bumps.
 - CI workflows use `actions/checkout@v7`, `actions/setup-node@v7` and `actions/upload-artifact@v7`, which run on Node 24, so the Node 20 deprecation annotation on the publish run is gone.

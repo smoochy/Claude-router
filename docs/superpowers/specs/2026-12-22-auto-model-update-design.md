@@ -1,6 +1,6 @@
 # Automatic model updates - design
 
-Status: draft, awaiting approval. Covers `smoochy/Claude-router` (branch base `smoo/main`), `smoochy/openrouter-model-list` (branch base `main`) and the private infrastructure repository that publishes the list.
+Status: approved. Covers `smoochy/Claude-router` (branch base `smoo/main`), `smoochy/openrouter-model-list` (branch base `main`) and the private infrastructure repository that publishes the list.
 
 ## Intent
 

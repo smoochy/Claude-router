@@ -56,10 +56,8 @@ export interface DoctorProbes {
    * (see `MODEL_LIST_URL`'s doc comment) — just "how long since this proxy
    * last reached the remote list". */
   modelListCacheAgeDays(): number | undefined;
-  /** Configured tier ids that are a former built-in default (see `model-list.ts`'s
-   * `staleTierIds`) - empty when none is, with the newest model of the family as the replacement. `undefined` is kept for a probe that
-   * cannot run. */
-  staleTierIds(): Promise<Array<{ tier: Tier; id: string; replacement?: string }> | undefined>;
+  /** Per tier, what a start would route to now, calculated from the cached model list. */
+  cachedTierModels(): Record<Tier, { model: string; auto: boolean }>;
   /** Has `restoreDelegation` matched nothing for `STALE_PATTERN_STREAK` starts
    * in a row (see src/proxy/delegation.ts)? `undefined` when `restoreDelegation`
    * is off — there is no streak to report on. */
@@ -98,22 +96,7 @@ export async function runDiagnostics(
     });
   }
 
-  // Same reasoning as the pricing-age check above, one layer down: this is the
-  // model-id side of "the hand-written config may have drifted."
-  const stale = await probes.staleTierIds();
-  if (stale !== undefined) {
-    diagnostics.push({
-      ok: stale.length === 0,
-      label: stale.length === 0
-        ? 'No tier id is a stale former default'
-        : `Stale tier id(s): ${stale.map((s) => `${s.tier}="${s.id}"${s.replacement ? ` (now ${s.replacement})` : ''}`).join(', ')} - a former default`,
-      hint: 'Run "claude-router install" to rewrite the stale ids (start already routes to the replacement)',
-      warnOnly: true,
-    });
-  }
-
-  // Same "may be a previous generation" reasoning as staleTierIds above, one
-  // layer further down: a vendor wording change rather than a stale config value.
+  // The injected lines may be a previous generation: a vendor wording change.
   const delegationStale = probes.delegationPatternsStale();
   if (delegationStale !== undefined) {
     diagnostics.push({
@@ -174,6 +157,17 @@ export async function runDiagnostics(
       warnOnly: true,
     });
   }
+
+  // What the running proxy says it routes to; without one, the same calculation from the cache.
+  const live = health?.tierModels;
+  const tierModels = Object.entries(live ?? probes.cachedTierModels())
+    .map(([tier, t]) => `${tier}=${t.model} (${t.auto ? 'automatic' : 'pinned'})`)
+    .join(', ');
+  diagnostics.push({
+    ok: true,
+    label: `Tier models${live ? '' : ' (no running proxy reports them; calculated from the cached list)'}: ${tierModels}`,
+    warnOnly: true,
+  });
 
   // Either route counts: Claude Code's settings.json env (what `install` writes)
   // or the shell variable (api-only installs and SDK apps).

@@ -280,6 +280,16 @@ describe('init routing defaults', () => {
   });
 });
 
+describe('init --force and automatic model updates', () => {
+  it('keeps an existing opt-out', async () => {
+    const paths = tempHome();
+    fs.mkdirSync(paths.configDir, { recursive: true });
+    fs.writeFileSync(paths.configFile, JSON.stringify({ autoUpdateModels: { opus: false } }));
+    assert.equal((await main(['init', '--force'], paths)).exitCode, 0);
+    assert.deepEqual(JSON.parse(fs.readFileSync(paths.configFile, 'utf8')).autoUpdateModels, { opus: false });
+  });
+});
+
 describe('install help', () => {
   it('documents --statusline as opt-in and --no-statusline as a no-op alias', async () => {
     const t = text(await main(['help'], tempHome()));

@@ -6,9 +6,11 @@ import fs from 'node:fs';
 import type { Server } from 'node:http';
 import { createInflightTracker, attachInflight, startDiagnostics, installCrashReports } from './diagnostics.js';
 import { createProxyApp } from './server.js';
-import { createProviderClient, DEFAULT_UPSTREAM, type Provider } from './handler.js';
+import { createProviderClient, DEFAULT_UPSTREAM, type HandlerConfig, type Provider } from './handler.js';
 import { DEFAULT_MODELS, BEDROCK_MODELS, VERTEX_MODELS, DISPLAY_TIERS, DEFAULT_PRICING, counterfactualCents } from '../models.js';
-import { loadModelListPricing, defaultModelListCachePath, staleTierIds, applyStaleTierReplacements, rewriteStaleTiers } from '../model-list.js';
+import path from 'node:path';
+import { loadModelListPricing, loadCachedModelList } from '../model-list.js';
+import { createModelUpdater, enabledTiers, followingTiers, selectModels } from '../auto-models.js';
 import { readDelegationDriftState, STALE_PATTERN_STREAK } from './delegation.js';
 import { DEFAULT_ROLE_TIERS, ROLES } from '../roles.js';
 import { installPolicyPlugin, uninstallPolicyPlugin, policyPluginStatus } from './policy.js';
@@ -115,6 +117,29 @@ function modelsForProvider(provider: Provider): Record<Tier, string> {
   if (provider === 'vertex') return VERTEX_MODELS;
   return DEFAULT_MODELS;
 }
+
+/** Configured id per tier, else the built-in default: what automatic selection never goes below. */
+function floorModelsFor(options: ServeOptions): Record<Tier, string> {
+  return { ...modelsForProvider(options.provider), ...(options.tiers ?? {}) };
+}
+
+function modelListCachePath(paths: RouterPaths): string {
+  return path.join(paths.configDir, 'model-list-cache.json');
+}
+
+/** What the next start would route to, from the cache alone, for `stats` and `doctor`. */
+function cachedModels(options: ServeOptions, paths: RouterPaths) {
+  const list = loadCachedModelList(modelListCachePath(paths));
+  const floors = floorModelsFor(options);
+  const enabled = enabledTiers(options.provider, options.autoUpdateModels);
+  return {
+    models: selectModels(floors, list?.entries ?? [], enabled),
+    auto: followingTiers(floors, enabled),
+    pricing: { ...(list?.pricing ?? DEFAULT_PRICING), ...options.pricing },
+  };
+}
+
+const MODEL_REFRESH_MS = 60 * 60 * 1000;
 
 // ── start ──────────────────────────────────────────────────────────────────
 
@@ -239,18 +264,19 @@ async function cmdStart(args: string[], paths: RouterPaths): Promise<CommandResu
   // is the one network call on the startup path, so it's bounded by a short
   // per-attempt timeout (`fetchModelList`'s default) and never throws — a
   // dead network just means `source: 'snapshot'` and nothing else changes.
-  const modelList = await loadModelListPricing();
-  const pricing = { ...modelList.pricing, ...options.pricing };
-  // A tier id that is a former built-in default is swapped for the newest model
-  // of its family in memory only (warning once per tier); `install` rewrites the file.
-  const models = { ...modelsForProvider(options.provider), ...applyStaleTierReplacements(options.tiers ?? {}, modelList) };
+  const loadList = () => loadModelListPricing({ cachePath: modelListCachePath(paths) });
+  const modelList = await loadList();
+  const floors = floorModelsFor(options);
+  const enabled = enabledTiers(options.provider, options.autoUpdateModels);
 
-  const app = createProxyApp({
+  const config: HandlerConfig = {
     classifier: options.classifier,
-    defaultModel: models.sonnet,
+    defaultModel: floors.sonnet,
     verbose: options.verbose,
     provider: options.provider,
-    models,
+    models: floors,
+    floorModels: floors,
+    autoTiers: followingTiers(floors, enabled),
     routingMode: options.routingMode,
     forceRoute: options.forceRoute,
     sessionModel: options.sessionModel ? (options.sessionModel as Tier) : undefined,
@@ -261,11 +287,15 @@ async function cmdStart(args: string[], paths: RouterPaths): Promise<CommandResu
     roleRouting: options.roleRouting !== 'off',
     roles: options.roles,
     agents: options.agents,
-    pricing,
     routing: options.routing,
     historyFile: paths.historyFile,
     upstream: options.upstream,
-  }, providerClient, { allowAnyHost: isNetworkExposed(options.host) });
+  };
+  const updater = createModelUpdater(config, { floors, enabled, userPricing: options.pricing });
+  config.onModelRejected = updater.reject;
+  updater.apply(modelList);
+
+  const app = createProxyApp(config, providerClient, { allowAnyHost: isNetworkExposed(options.host) });
 
   const { loaded } = loadFileConfig(paths.configFile);
 
@@ -283,6 +313,7 @@ async function cmdStart(args: string[], paths: RouterPaths): Promise<CommandResu
   });
 
   const server = startServer(app, options.port, options.host);
+  setInterval(() => void updater.refresh(loadList), MODEL_REFRESH_MS).unref();
 
   // Hang forensics: periodic [diag] lines in proxy.log, in-flight request list, fatal/SIGUSR2 reports.
   const inflight = createInflightTracker();
@@ -303,7 +334,7 @@ async function cmdStart(args: string[], paths: RouterPaths): Promise<CommandResu
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   installExitLogging();
 
-  return ok([...warnings, ...startBanner(options, models, loaded, paths)]);
+  return ok([...warnings, ...startBanner(options, config.models, loaded, paths)]);
 }
 
 /** Transport-level failures of a pooled upstream connection (undici, node:http2, node:net). */
@@ -483,7 +514,6 @@ function cmdStats(args: string[], paths: RouterPaths): CommandResult {
   const asJson = args.includes('--json');
   const stats = readLifetimeStats(paths.historyFile);
   const { options } = resolveOptions([], paths);
-  const effectiveModels = { ...modelsForProvider(options.provider), ...(options.tiers ?? {}) };
 
   if (asJson) return ok([out(JSON.stringify(stats, null, 2))]);
 
@@ -534,8 +564,9 @@ function cmdStats(args: string[], paths: RouterPaths): CommandResult {
   }
   const tokens = stats.tokens;
   if (tokens.input + tokens.output > 0) {
-    const opusModel = effectiveModels.opus;
-    const allOpus = counterfactualCents(tokens, opusModel, DEFAULT_PRICING);
+    const live = cachedModels(options, paths);
+    const opusModel = live.models.opus;
+    const allOpus = counterfactualCents(tokens, opusModel, live.pricing);
     rows.push(['vs all-opus', `${usd(allOpus)} ${term.dim(`(same tokens on ${opusModel}; an upper bound)`)}`]);
   }
 
@@ -668,11 +699,6 @@ async function cmdInstall(args: string[], paths: RouterPaths): Promise<CommandRe
   {
     const { config: existing } = loadFileConfig(paths.configFile);
     const merged = { ...configFromOptions(options), ...(existing ?? {}) };
-    // Stale former-default tier ids become the newest model of their family; a
-    // `pricing` override keyed by a replaced id goes with it.
-    for (const { tier, id, replacement } of rewriteStaleTiers(merged, await loadModelListPricing())) {
-      lines.push(out(term.dim(`  tier ${tier}: ${id} -> ${replacement}`)));
-    }
     try {
       fs.mkdirSync(paths.configDir, { recursive: true, mode: 0o700 });
       fs.writeFileSync(paths.configFile, JSON.stringify(merged, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
@@ -833,8 +859,10 @@ function cmdInit(args: string[], paths: RouterPaths): CommandResult {
     return failed([failLine(`${paths.configFile} already exists. Use --force to overwrite.`)]);
   }
 
+  // `--force` rescaffolds everything, but an opt-out from automatic model updates must survive it.
+  const autoUpdateModels = loadFileConfig(paths.configFile).config?.autoUpdateModels;
   const options = parseServeArgs(rest, {});
-  const config = configFromOptions(options);
+  const config = configFromOptions({ ...options, autoUpdateModels });
 
   fs.mkdirSync(paths.configDir, { recursive: true, mode: 0o700 });
   // config.json can hold pricing overrides and the upstream; owner-only.
@@ -867,19 +895,22 @@ function liveProbes(paths: RouterPaths, options: ServeOptions): DoctorProbes {
       return s.installed ? { marketplace: s.marketplace ?? '?', version: s.version } : null;
     },
     packageVersion: () => getVersion(),
+    cachedTierModels: () => {
+      const { models, auto } = cachedModels(options, paths);
+      return Object.fromEntries(
+        DISPLAY_TIERS.filter((t): t is Tier => t !== 'passthrough').map((t) => [t, { model: models[t], auto: auto[t] }]),
+      ) as Record<Tier, { model: string; auto: boolean }>;
+    },
     modelListCacheAgeDays: () => {
       try {
-        const ms = Date.now() - fs.statSync(defaultModelListCachePath()).mtimeMs;
+        const ms = Date.now() - fs.statSync(modelListCachePath(paths)).mtimeMs;
         return Math.floor(ms / 86_400_000);
       } catch {
         return undefined;
       }
     },
-    staleTierIds: async () => {
-      return staleTierIds(options.tiers ?? {}, await loadModelListPricing());
-    },
     // undefined when restoreDelegation is off — there is no streak to have an
-    // opinion about, same reasoning as staleTierIds' built-in-only case.
+    // opinion about.
     delegationPatternsStale: () => {
       if (!options.restoreDelegation) return undefined;
       return readDelegationDriftState(paths.delegationDriftFile).consecutiveMisses >= STALE_PATTERN_STREAK;
@@ -942,6 +973,7 @@ ${term.bold('Install-only options')}
 
 ${term.bold('Config file')} ${d('(~/.claude-router/config.json — flags always win)')}
   Any option above, plus per-tier model overrides ("tiers"), pricing ("pricing"),
+  automatic model updates ("autoUpdateModels": true by default; false, or e.g. {"opus": false}, keeps the configured id),
   and classifier tuning ("routing": allowFable, allowHaikuInAgentic, passthroughHaiku, aiTimeoutMs,
   classifyCacheSize). init/install write sessionModel, tiers and routing by default. Scaffold with: ${a('claude-router init')}
 

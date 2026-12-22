@@ -33,7 +33,7 @@
 ## What this fork adds
 
 - **A `routingMode` switch.** `route` routes every call, `observe` forwards the client's model untouched but still records every request, and `off` forwards it untouched and records nothing. It is read once at start, so changing it takes a restart; `--force-route` and `forceRoute` remain aliases for `route` (and `forceRoute: false` for `observe`). `status`, `doctor`, the startup banner and the statusline show the active mode, and the dashboard can filter the recorded history by mode (including entries recorded before the switch existed) so the modes can be compared.
-- **A generated model and price list.** Prices and model ids come from a CI-generated list, read remote first, then from a local cache, then from a build-time snapshot. The default tiers are Haiku 5.5, Sonnet 5.5 and Opus 5.5 (Fable 5.1 when enabled). A tier id that equals a former built-in default is routed to the newest model of its family with a one-time warning, `install` rewrites it in the config, and `doctor` reports it. Models with a long-context price tier are billed at the higher rate once the prompt passes its threshold.
+- **A generated model and price list.** Prices and model ids come from a CI-generated list, read remote first, then from a local cache, then from a build-time snapshot. The default tiers are Haiku 5.5, Sonnet 5.5 and Opus 5.5 (Fable 5.1 when enabled). A running proxy follows newer models of each tier's family on its own ([automatic model updates](#automatic-model-updates)). Models with a long-context price tier are billed at the higher rate once the prompt passes its threshold.
 - **A security gate and releases.** Every release goes through an `/appsec` and `/security-review` gate, versions are the upstream version plus a `-smoo.<n>` suffix, each release is published to npm and attached as a tarball, and a workflow opens a pull request whenever upstream tags a new release.
 - **Dashboard filters and cost display.** Filter by routing mode, role, model, tier, pin, reason, retry, session and time window (all time, today, last hour). Mode, role, model, tier, pin, reason, retry and session take several values at once: every value starts shown, a click hides it (`!=`), a second click shows only it (`=`), and the bar keeps its width because the selection is summarised in an ellipsized entry (the URL carries `tier=opus&tier=sonnet` and `tier_ne=passthrough`, or `mode_ne=route`). Scope (this session or the last 2000 history entries), window and the refresh interval (off, 10, 20, 30, 45 or 60 seconds) are single-select popovers in the same look. The Pin column shows whether the requested model was honored, and every dollar amount has four decimals. The screenshots below come from a local build fed with synthetic history and invented session names, not real traffic; they show the popups truly open (Mode with one value hidden, Session with one hidden and one only, Window, Refresh) and the closed bar with its ellipsized summaries.
 
@@ -106,7 +106,7 @@ claude-router install
 
 - starts the proxy in the background and registers it to start on login (Windows Run key, macOS LaunchAgent, Linux systemd user unit);
 - points Claude Code at the proxy through its own `~/.claude/settings.json` `env` block — no shell rc edit, no `setx`, no new terminal;
-- saves the defaults to `~/.claude-router/config.json`: `routingMode: "route"` (Claude Code pins a model on every request, so nothing routes otherwise) and `restoreDelegation: true`, an empty `sessionModel` (no pin unless you pass `--session-model`), the current `tiers` ids for your provider and a `routing` block (`aiTimeoutMs: 1500`, `classifyCacheSize: 500`, `allowHaikuInAgentic: true`, `passthroughHaiku: true`); keys already in the file win; `start` and `init` use the same defaults;
+- saves the defaults to `~/.claude-router/config.json`: `routingMode: "route"` (Claude Code pins a model on every request, so nothing routes otherwise) and `restoreDelegation: true`, an empty `sessionModel` (no pin unless you pass `--session-model`), the current `tiers` ids for your provider, `autoUpdateModels: true` and a `routing` block (`aiTimeoutMs: 1500`, `classifyCacheSize: 500`, `allowHaikuInAgentic: true`, `passthroughHaiku: true`); keys already in the file win; `start` and `init` use the same defaults;
 - installs the [orchestration plugin](#orchestration-mode-claude-code) (role agents + session policy). The statusline is opt-in: add `--statusline`; an already installed one is never removed by a re-run.
 
 From then on the plugin's session-start hook keeps it honest: every session opens with one line saying `claude-router: enforcing — …` or why not.
@@ -238,7 +238,7 @@ Without a marker, a read-only agent Claude Code already runs on haiku (the built
 
 ## Configuration
 
-Set defaults once in `~/.claude-router/config.json` instead of passing flags. **CLI flags always override the file.** Scaffold it with `claude-router init --port 4000`; the scaffold already contains `sessionModel`, `tiers` and `routing`, so edit those rather than adding them. The example below shows `allowHaikuInAgentic` and `passthroughHaiku` as `false`, which is what the code does when the keys are absent; the scaffold writes `true`.
+Set defaults once in `~/.claude-router/config.json` instead of passing flags. **CLI flags always override the file.** Scaffold it with `claude-router init --port 4000`; the scaffold already contains `sessionModel`, `tiers`, `autoUpdateModels` and `routing`, so edit those rather than adding them. The example below shows `allowHaikuInAgentic` and `passthroughHaiku` as `false`, which is what the code does when the keys are absent; the scaffold writes `true`.
 
 ```json
 {
@@ -268,9 +268,27 @@ Set defaults once in `~/.claude-router/config.json` instead of passing flags. **
 `haikuMax`, `opusMin` and `hybridBand` are accepted but ignored since 0.2.2 — routing is gate-based and there is no score to threshold; the proxy warns once per key. `allowFable` lets classification reach the fable tier (off by default: it is $10/$50 and no measured signal predicts "super hard" from request text).
 
 - **`sessionModel`** — pin the Claude Code coordinator session to a tier (subagents still route). See [Pin the coordinator session](#pin-the-coordinator-session).
-- **`tiers`** — override which model ID each tier maps to.
+- **`tiers`** — override which model ID each tier maps to. With automatic model updates on, this is the oldest model the tier may use.
+- **`autoUpdateModels`** - follow newer models (default `true`). See [Automatic model updates](#automatic-model-updates).
 - **`pricing`** — override `$/1M` token rates used for savings math (handy for enterprise/negotiated rates).
 - **`routing`** — tune the classifier. `allowHaikuInAgentic: true` lets clearly-trivial tool-using turns reach Haiku (off by default — see the [agentic floor](#how-it-works)). `passthroughHaiku: true` forwards requests that explicitly ask for a haiku model unchanged under `forceRoute` and records them as `passthrough` with a saving of 0, so haiku background calls stay on haiku and still show in the dashboard instead of being booked as extra cost (off by default).
+
+### Automatic model updates
+
+When a newer Haiku, Sonnet, Opus or Fable appears on the published model list, the proxy routes the tier to it without a config edit or a restart. It reads the list at start (falling back to the local cache) and then once an hour. This is on by default, for existing installs too.
+
+```json
+{ "autoUpdateModels": false }
+{ "autoUpdateModels": { "opus": false } }
+```
+
+The first form keeps every tier on its configured id, the second only `opus`. The key lives in the config file only, is read at start, and any value other than `true` or `false` counts as off with a warning.
+
+- The configured `tiers` id (else the built-in default) is the floor: a tier never moves to an older model. Only ids of the plain form `claude-<tier>-<major>[-<minor>][-<date>]` that are active on the list are picked, and a custom or gateway id is left alone.
+- If the API answers an automatically chosen model with 400, 403 or 404, the request is repeated once on the floor id. After a 403 or 404 the tier stays on the floor until the next successful hourly refresh.
+- Only routed requests are affected; passthrough requests keep the model the client named. The routing classifier always uses the haiku floor id.
+- Provider `anthropic` only. Bedrock and Vertex ids are never changed, and the library entry point does not update.
+- `claude-router doctor` and the `tierModels` field of `/health` show the model per tier and whether it is `automatic` or `pinned`. Every change is logged as `model update: <tier> <old> -> <new>`. The first request after a switch rebuilds the prompt cache of running sessions.
 
 ---
 
@@ -313,7 +331,7 @@ Install-only options:
 
 **Daemon hung or restarted?** The daemon logs a `[diag]` health line to `proxy.log` every 30 s (event-loop lag, memory, active handles, in-flight requests), so the last one before a gap shows when it stopped and what was open: `claude-router logs -n 200 | grep '\[diag\]'`. On a heap OOM it also writes a `report.*.json` into `~/.claude-router/`; on macOS and Linux `kill -USR2 <pid>` writes one from a live daemon.
 
-**Something not routing?** Run `claude-router doctor` — it checks the Node version, the model-list cache age, stale former-default tier ids, config validity and unknown keys, proxy health on your port, the active routing mode, `ANTHROPIC_BASE_URL`, credentials, stale daemon state, autostart, the statusline and the orchestration plugin, with a fix hint for anything that fails.
+**Something not routing?** Run `claude-router doctor` — it checks the Node version, the model-list cache age, the model each tier routes to (automatic or pinned; calculated from the cached list when no proxy is running), config validity and unknown keys, proxy health on your port, the active routing mode, `ANTHROPIC_BASE_URL`, credentials, stale daemon state, autostart, the statusline and the orchestration plugin, with a fix hint for anything that fails.
 
 ---
 
