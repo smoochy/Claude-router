@@ -34,6 +34,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         node: [20, 22, 24]
+        # macOS runners are scarce; Node 20 and 22 are covered on Linux and Windows.
+        exclude:
+          - { os: macos-latest, node: 20 }
+          - { os: macos-latest, node: 22 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7

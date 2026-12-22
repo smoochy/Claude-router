@@ -61,7 +61,7 @@ Every behavior change needs a test. The suite is fast (~1s) and uses only `node:
 
 - Add or extend a file under `src/__tests__/`.
 - Router/proxy tests mock the SDK client directly (see existing tests for the pattern) — **no real API calls**.
-- Run `npm test` and make sure the whole suite is green before pushing. CI runs the same suite across Linux/macOS/Windows on Node 20, 22, and 24, so prefer cross-platform code (avoid shelling out to Unix-only tools).
+- Run `npm test` and make sure the whole suite is green before pushing. CI runs the same suite across Linux and Windows on Node 20, 22, and 24 and on macOS with Node 24, so prefer cross-platform code (avoid shelling out to Unix-only tools).
 
 If you fix a bug, add a regression test that fails before your fix and passes after.
 
