@@ -20,6 +20,7 @@ Trigger: on 2026-12-22 the proxy kept routing to `claude-sonnet-5-5` after the 5
 - Bedrock and Vertex. Their ids and per-account access differ, so auto-update applies to provider `anthropic` only.
 - The library entry point (`src/index.ts`). Proxy only.
 - Rewriting the user's `config.json` at runtime.
+- Rewriting passthrough requests (including `passthroughHaiku`, `observe` and `off`). Auto-update affects routed requests only.
 - Hot-reloading other `config.json` settings.
 
 ## How it works today
@@ -66,7 +67,7 @@ Configured ids:
 "autoUpdateModels": { "opus": false }     // off for opus, on for the rest
 ```
 
-- `install` and `init` write `true` when the key is missing and keep an existing value.
+- `install` and `init` write `true` when the key is missing and keep an existing value, including under `init --force`. The key is carried through `parseServeArgs` and `OBJECT_KEYS`.
 - Config file only, no CLI flag.
 - An invalid value (for example the string `"false"`) prints a warning and counts as off for the scope it covers, because whoever wrote the key most likely wanted to opt out.
 - `doctor` accepts the key and reports unknown tier names below it.
@@ -74,7 +75,7 @@ Configured ids:
 ### Choosing the model
 
 - The floor of a tier is the configured id, else the built-in default.
-- Candidates are list entries whose id has the exact form `claude-<tier>-<major>[-<minor>][-<yyyymmdd>]` and whose `lifecycle` is `active` or absent. Variants with other suffixes are never picked.
+- Candidates are list entries whose id has the exact form `claude-<tier>-<major>[-<minor>][-<yyyymmdd>]` (minor is at most two digits, so a date is never read as a minor) and whose `lifecycle` is `active` or absent. Variants with other suffixes are never picked.
 - The candidate with the highest version wins, compared by major and minor from the id, not by `created_at`. It replaces the floor only if its version is strictly higher. If a dated and an undated id share a version, the undated one wins.
 - A floor id that does not match the form (custom or gateway id) is a deliberate choice and is left alone.
 
@@ -83,30 +84,32 @@ Configured ids:
 - At start the proxy chooses from the remote list, else from the local cache. The built-in snapshot supplies prices only, never the choice, because it drops `lifecycle`.
 - The running proxy refreshes every hour. A refresh is applied only if the remote fetch succeeded. The timer does not keep the process alive.
 - Each choice is calculated from the floor again, so withdrawing a model from the list also takes effect.
-- A refresh keeps the same config object and assigns a new `models` object and price table, so a request in flight cannot mix generations. User `pricing` entries keep priority.
+- A refresh keeps the same config object and reassigns `models`, `pricing` and `defaultModel`. Each request snapshots all three once, so a request in flight cannot mix generations. User `pricing` entries keep priority.
+- An empty list counts as a failed fetch and does not overwrite the cache.
+- Selection needs the raw list entries with `lifecycle`, not only the derived price table.
 - Every change logs one line: tier, old id, new id.
 - `MODEL_LIST_URL` is unchanged. Cache and snapshot fallback stay.
 - The routing classifier always calls the haiku floor id, because classifier errors are swallowed and an unusable new Haiku would silently disable AI classification.
 
 ### If an automatic model is rejected
 
-This applies only when the sent id was chosen automatically, to streaming (before the first event) and non-streaming requests. The error is identified by its numeric `status`.
+This applies only when the sent id was chosen automatically, to streaming (before the first event) and non-streaming requests. The error is identified by its numeric `status`. The retry is per API call, inside `executeRoute`: an optional floor map is used by both `create` sites (first call and escalation), and the library does not pass it. A first call that succeeded is never repeated. The recorded route carries the model that actually answered and its price.
 
-- On 400, 403 or 404 the proxy retries the request once with the floor id and logs a warning.
+- On 400, 403 or 404 the proxy retries the request once with the floor id and logs a warning. 429, 529 and other statuses reach the client as today.
 - If the floor request also fails, the original error is returned and nothing else changes.
-- If the floor succeeds after a 403 or 404, the id is kept in an in-memory reject list for the process lifetime and no later refresh picks it again. A newer id is still tried.
+- If the floor succeeds after a 403 or 404, the id is kept in an in-memory reject list and the tier stays on the floor id. The next successful hourly refresh clears the list, so the model is picked up again once it is usable. A failed refresh keeps the list.
 - After a 400 the id is not rejected: a single unusual request must not switch the tier off for everyone. If a new generation rejects a parameter in general, affected requests keep working through the retry, at the price of one extra call each.
 
 ### Showing the active model
 
-- `/health` reports the active tier models of the running proxy.
+- `/health` gets a new tier-models field, read from the live config on every call, not from the copy `server.ts` makes at startup.
 - `doctor` shows them per tier with automatic or pinned. Without a running proxy it shows the calculation from the cache and says so.
-- `stats` uses the same selection on the cached list.
+- `stats` uses both the selection and the price table from the cached list, with user `pricing` on top.
 - The dashboard's opus comparison uses the active price table instead of the built-in one.
 
 ### Replaced code
 
-The former-default mechanism (`FORMER_DEFAULT_MODELS`, `staleTierIds`, `applyStaleTierReplacements`, `rewriteStaleTiers` and the related `doctor` check) is removed. Auto-update covers its purpose, and with an opt-out it would override an id the user pinned. Consequence: Bedrock and Vertex configs with an old default id are no longer changed automatically.
+The former-default mechanism (`FORMER_DEFAULT_MODELS`, `staleTierIds`, `applyStaleTierReplacements`, `rewriteStaleTiers` and the related `doctor` check) is removed. Auto-update covers its purpose, and with an opt-out it would override an id the user pinned. `install` no longer rewrites old ids in `config.json`. Consequence: Vertex configs with an old default id stay on that model. Bedrock is unaffected, because its ids never matched the former defaults.
 
 ### Known costs
 
@@ -116,9 +119,9 @@ The former-default mechanism (`FORMER_DEFAULT_MODELS`, `staleTierIds`, `applySta
 
 ## Verification
 
-- Unit tests: version comparison (including dated ids, `4-20250514`, and a configured id newer than the list), deprecated and suffixed ids, all config forms, invalid values, provider restriction, failed refresh, start with a failed fetch (uses the cache), withdrawn model, floor retry for both request types, a rejected id staying rejected after a refresh, and a request failing on both ids rejecting nothing.
+- Unit tests: version comparison (including dated ids, `4-20250514`, and a configured id newer than the list), deprecated and suffixed ids, all config forms, invalid values, provider restriction, failed refresh, start with a failed fetch (uses the cache), withdrawn model, floor retry for both request types and for the escalation call, a rejected id staying rejected until the next successful refresh (and across a failed one), and a request failing on both ids rejecting nothing.
 - Full test suite, build and typecheck.
-- Live: let the trigger dispatch the workflow and read the published URL. Then run a proxy on a spare port against a stub upstream and a local list, change the list, and confirm that the routed model changes without a restart.
+- Live: let the trigger dispatch the workflow and read the published URL. Then run a proxy on a spare port against a stub upstream and a local list, change the list, and confirm that the routed model changes without a restart. Once against the real API: history produced by a newer model is accepted when replayed to the floor model.
 - README, CHANGELOG and the `doctor` documentation are updated in the same pull requests.
 
 ## Order
