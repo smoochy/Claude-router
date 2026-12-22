@@ -13,6 +13,13 @@ This fork's own sections use the upstream version plus a `-smoo.<n>` prerelease 
 ### Changed
 - CI runs macOS on Node 24 only; Linux and Windows keep Node 20, 22 and 24.
 
+## [0.4.1-smoo.12] - 2026-12-22
+
+### Fixed
+
+- fix: strip the spawn restriction from the Agent tool description
+- chore(deps): bump hono from 4.13.21 to 4.13.28
+
 ## [0.4.1-smoo.11] - 2026-12-22
 
 ### Added
