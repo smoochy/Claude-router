@@ -1,0 +1,131 @@
+# Automatic model updates - design
+
+Status: draft, awaiting approval. Covers two repositories: `smoochy/Claude-router` (branch base `smoo/main`) and `smoochy/openrouter-model-list` (branch base `main`).
+
+## Intent
+
+When Anthropic ships a newer Haiku, Sonnet, Opus or Fable, claude-router should route to it without anyone editing `config.json` or restarting the proxy. This is on by default and can be switched off, for everything or per tier.
+
+Trigger: on 2026-12-22 the proxy kept routing to `claude-sonnet-5-5` after the 5.6 generation shipped, until the config was edited by hand and the proxy restarted.
+
+## Goals
+
+- A running proxy picks up a newer model of a tier's family without a restart.
+- On by default, for existing installs too: an absent key means on.
+- Opt-out globally or per tier. An opted-out tier uses exactly the configured id.
+- A tier is never moved to an older version than the configured one.
+
+## Non-goals
+
+- Bedrock and Vertex. Their ids and per-account access differ, so auto-update applies to provider `anthropic` only.
+- The library entry point (`src/index.ts`). Proxy only.
+- Rewriting the user's `config.json` at runtime.
+- Hot-reloading other `config.json` settings.
+
+## How it works today
+
+- `cmdStart` (`src/proxy/cli.ts`) calls `loadModelListPricing()` once. It reads `anthropic-models.json` from `openrouter-model-list` `main`, then the local cache, then the built-in snapshot.
+- `applyStaleTierReplacements()` swaps a configured id only when it is listed in `FORMER_DEFAULT_MODELS`. Current defaults and all other ids stay as they are.
+- `install` and `init` write explicit `tiers` into `config.json`, so practically every install has fixed ids.
+- The list is generated once a day and lands through a pull request. The required check `cross-repo-references` waits for approval on pull requests opened by `GITHUB_TOKEN`, so the workflow's own immediate merge is refused and the pull request waits for the fleet automerge. The last twelve took between about 5 hours and 4 days to merge. A higher generation frequency alone would therefore not deliver models faster.
+
+## Approaches
+
+Source of the model list:
+
+1. **Existing published list, refreshed hourly (picked by the user).** Smallest router change, needs no credentials in the proxy, carries prices.
+2. Query `/v1/models` from the proxy. Fastest, but needs credentials the proxy only sees per request, and prices would still come from the list.
+
+Getting the hourly list past the merge delay:
+
+1. **Publish to a separate branch (chosen here, for review).** The ruleset covers only the default branch, so the workflow can push with its own `GITHUB_TOKEN`. No secret and no policy change.
+2. Merge into `main` every hour. Needs the App key in this repository, which was removed on purpose, or a weaker ruleset.
+
+Configured ids:
+
+1. **Automatic wins, with opt-out per tier (picked by the user).**
+2. Automatic wins, global opt-out only. Less code, but no way to hold a single tier.
+3. Configured ids stay fixed. No effect on existing installs, because `install` writes the ids.
+
+## Design: openrouter-model-list
+
+- New workflow `publish-anthropic-live.yml`: hourly cron at an off-peak minute plus `workflow_dispatch`, `contents: write`.
+- It runs `scripts/generate_anthropic_models.py` and compares `anthropic-models.json` with the copy on branch `anthropic-live`. If it differs, it commits that single file and pushes to `anthropic-live`. If not, it does nothing. The first run creates the branch.
+- The history file is not published there. The daily workflow and its pull request into `main` stay unchanged, so other consumers see no difference.
+- A pricing or fetch error fails the run and leaves the last published list in place, as today.
+- README documents the branch and its URL.
+- GitHub may delay or skip scheduled runs. Hourly is the target, not a guarantee.
+
+## Design: claude-router
+
+### Config
+
+```jsonc
+"autoUpdateModels": true                  // default, also when the key is absent
+"autoUpdateModels": false                 // off for all tiers
+"autoUpdateModels": { "opus": false }     // off for opus, on for the rest
+```
+
+- `install` and `init` write `true` when the key is missing and keep an existing value.
+- Config file only, no CLI flag.
+- An invalid value (for example the string `"false"`) prints a warning and counts as off for the scope it covers, because whoever wrote the key most likely wanted to opt out.
+- `doctor` accepts the key and reports unknown tier names below it.
+
+### Choosing the model
+
+- The floor of a tier is the configured id, else the built-in default.
+- Candidates are list entries whose id has the exact form `claude-<tier>-<major>[-<minor>][-<yyyymmdd>]` and whose `lifecycle` is `active` or absent. Variants with other suffixes are never picked.
+- The candidate with the highest version wins, compared by major and minor from the id, not by `created_at`. It replaces the floor only if its version is strictly higher. If a dated and an undated id share a version, the undated one wins.
+- A floor id that does not match the form (custom or gateway id) is a deliberate choice and is left alone.
+
+### When
+
+- At start the proxy chooses from the remote list, else from the local cache. The built-in snapshot supplies prices only, never the choice, because it drops `lifecycle`.
+- The running proxy refreshes every hour. A refresh is applied only if the remote fetch succeeded. The timer does not keep the process alive.
+- Each choice is calculated from the floor again, so withdrawing a model from the list also takes effect.
+- A refresh keeps the same config object and assigns a new `models` object and price table, so a request in flight cannot mix generations. User `pricing` entries keep priority.
+- Every change logs one line: tier, old id, new id.
+- `MODEL_LIST_URL` points to the `anthropic-live` branch. Cache and snapshot fallback stay. `scripts/refresh-pricing-snapshot.mjs` reads the same branch.
+- The routing classifier always calls the haiku floor id, because classifier errors are swallowed and an unusable new Haiku would silently disable AI classification.
+
+### If an automatic model is rejected
+
+This applies only when the sent id was chosen automatically, to streaming (before the first event) and non-streaming requests. The error is identified by its numeric `status`.
+
+- On 400, 403 or 404 the proxy retries the request once with the floor id and logs a warning.
+- If the floor request also fails, the original error is returned and nothing else changes.
+- If the floor succeeds after a 403 or 404, the id is kept in an in-memory reject list for the process lifetime and no later refresh picks it again. A newer id is still tried.
+- After a 400 the id is not rejected: a single unusual request must not switch the tier off for everyone. If a new generation rejects a parameter in general, affected requests keep working through the retry, at the price of one extra call each.
+
+### Showing the active model
+
+- `/health` reports the active tier models of the running proxy.
+- `doctor` shows them per tier with automatic or pinned. Without a running proxy it shows the calculation from the cache and says so.
+- `stats` uses the same selection on the cached list.
+- The dashboard's opus comparison uses the active price table instead of the built-in one.
+
+### Replaced code
+
+The former-default mechanism (`FORMER_DEFAULT_MODELS`, `staleTierIds`, `applyStaleTierReplacements`, `rewriteStaleTiers` and the related `doctor` check) is removed. Auto-update covers its purpose, and with an opt-out it would override an id the user pinned. Consequence: Bedrock and Vertex configs with an old default id are no longer changed automatically.
+
+### Known costs
+
+- The first request after a switch rebuilds the prompt cache for running sessions.
+- A new model in the same family may have a different price. The list carries it, and the savings figures follow.
+- The list generator fails as a whole when any model has no price, so a new model that needs a price alias delays the live branch until it is added.
+
+## Verification
+
+- Unit tests: version comparison (including dated ids, `4-20250514`, and a configured id newer than the list), deprecated and suffixed ids, all config forms, invalid values, provider restriction, failed refresh, start with a failed fetch (uses the cache), withdrawn model, floor retry for both request types, a rejected id staying rejected after a refresh, and a request failing on both ids rejecting nothing.
+- Full test suite, build and typecheck.
+- Live: dispatch the new workflow and read the published URL. Then run a proxy on a spare port against a stub upstream and a local list, change the list, and confirm that the routed model changes without a restart.
+- README, CHANGELOG and the `doctor` documentation are updated in the same pull requests.
+
+## Order
+
+1. `openrouter-model-list`: workflow merged, branch `anthropic-live` exists and is readable.
+2. `claude-router`: implementation, pull request into `smoo/main`, release.
+
+## Left to the builder
+
+File layout, function names, the exact cron minute, and how the refresh interval is injected for tests.
