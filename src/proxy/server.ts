@@ -32,7 +32,8 @@ export function createProxyApp(
   // boundary is `localGuard` (Host allow-list, Origin and Sec-Fetch-Site) plus
   // `requireJson` on the POST routes; do not add cors() back.
 
-  app.get('/health', (c) => c.json(buildHealth(health, routeHistory, routeCounters.recorded)));
+  // `models` is read per call: the hourly refresh reassigns it on `config`, not on the startup copy.
+  app.get('/health', (c) => c.json(buildHealth({ ...health, models: config.models }, routeHistory, routeCounters.recorded)));
 
   // Preformatted statusline text for the shell statusline command — plain text,
   // so the installed `curl` one-liner needs no JSON parsing (no jq/python).
@@ -88,7 +89,7 @@ export function createProxyApp(
     };
     // 'all' swaps the in-memory rows for the tail of the ledger; lifetime cards stay as-is.
     const rows = filters.scope === 'all' && config.historyFile ? readHistoryTail(config.historyFile) : routeHistory;
-    return c.html(renderDashboard(rows, lifetime, filters, config.models.opus, health.version));
+    return c.html(renderDashboard(rows, lifetime, filters, config.models.opus, health.version, config.pricing));
   });
 
   app.post('/v1/messages', (c) => handleMessages(c, config, providerClient));

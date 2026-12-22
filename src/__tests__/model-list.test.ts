@@ -88,3 +88,23 @@ describe('loadModelListPricing', () => {
   });
 });
 
+describe('list entries and the empty list', () => {
+  const offline = async () => { throw new Error('offline'); };
+  const entries = [{ id: 'claude-opus-9', lifecycle: 'active', pricing: { input: 5, output: 25, cache_read: 0.5, cache_write_5m: 6, cache_write_1h: 10 } }];
+  const tmpCache = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'crouter-empty-')), 'cache.json');
+
+  it('returns the raw entries from the remote list and the cache, none from the snapshot', async () => {
+    const cachePath = tmpCache();
+    assert.equal((await loadModelListPricing({ cachePath, fetchList: offline })).entries, undefined);
+    assert.deepEqual((await loadModelListPricing({ cachePath, fetchList: async () => entries })).entries, entries);
+    assert.deepEqual((await loadModelListPricing({ cachePath, fetchList: offline })).entries, entries);
+  });
+
+  it('treats an empty list as a failed fetch and keeps the cache', async () => {
+    const cachePath = tmpCache();
+    await loadModelListPricing({ cachePath, fetchList: async () => entries });
+    const result = await loadModelListPricing({ cachePath, fetchList: async () => [] });
+    assert.equal(result.source, 'cache');
+    assert.deepEqual(result.entries, entries);
+  });
+});

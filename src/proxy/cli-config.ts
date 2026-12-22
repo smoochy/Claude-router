@@ -113,6 +113,8 @@ export interface FileConfig {
   roles?: Partial<Record<string, Tier>>;
   /** Pin third-party agents by Claude Code agent type, e.g. `{ "my-plugin:reviewer": "opus" }`. */
   agents?: Record<string, Tier>;
+  /** Follow the newest model of each tier's family from the model list (default on, provider anthropic only). `false`, or per tier `{ "opus": false }`, keeps the configured id. */
+  autoUpdateModels?: boolean | Partial<Record<Tier, boolean>>;
   /** Override the model ID used for each tier. */
   tiers?: Partial<Record<Tier, string>>;
   /** Override pricing ($/1M tokens) for savings math, keyed by model ID. */
@@ -164,6 +166,7 @@ export interface ServeOptions {
   roleRouting: string;
   roles?: Partial<Record<string, Tier>>;
   agents?: Record<string, Tier>;
+  autoUpdateModels?: FileConfig['autoUpdateModels'];
   tiers?: Partial<Record<Tier, string>>;
   pricing?: Record<string, ModelPricing>;
   routing?: RoutingTuning;
@@ -332,8 +335,9 @@ export function parseServeArgs(args: string[], file: FileConfig = {}): ServeOpti
   }
 
   return {
-    ...(values as unknown as Omit<ServeOptions, 'tiers' | 'pricing' | 'routing' | 'roles' | 'agents'>),
+    ...(values as unknown as Omit<ServeOptions, 'tiers' | 'autoUpdateModels' | 'pricing' | 'routing' | 'roles' | 'agents'>),
     tiers: file.tiers,
+    autoUpdateModels: file.autoUpdateModels,
     pricing: file.pricing,
     routing: file.routing,
     roles: file.roles,
@@ -377,6 +381,7 @@ export function configFromOptions(options: ServeOptions): FileConfig {
   const models = options.provider === 'bedrock' ? BEDROCK_MODELS : options.provider === 'vertex' ? VERTEX_MODELS : DEFAULT_MODELS;
   config.tiers = options.tiers ?? { haiku: models.haiku, sonnet: models.sonnet, opus: models.opus };
   config.routing = options.routing ?? SCAFFOLD_ROUTING;
+  config.autoUpdateModels = options.autoUpdateModels ?? true;
   return config as FileConfig;
 }
 
@@ -446,7 +451,7 @@ type OptionKey = (typeof OPTIONS)[number]['key'];
 // Keys of FileConfig that are not CLI options. Typed against FileConfig so a
 // new field fails to compile until it is listed here.
 const OBJECT_KEYS: Record<Exclude<keyof FileConfig, OptionKey>, true> = {
-  roles: true, agents: true, tiers: true, pricing: true, routing: true,
+  roles: true, agents: true, tiers: true, autoUpdateModels: true, pricing: true, routing: true,
 };
 
 // Same exhaustiveness trick for the one nested object with no runtime key list.
@@ -480,6 +485,7 @@ export function unknownConfigKeys(raw: unknown): UnknownConfigKey[] {
   const cfg = (raw ?? {}) as Record<string, unknown>;
   check(cfg.roles, [...ROLES], 'roles.');
   check(cfg.tiers, [...TIER_ORDER], 'tiers.');
+  check(cfg.autoUpdateModels, [...TIER_ORDER], 'autoUpdateModels.');
   check(cfg.routing, Object.keys(ROUTING_KEYS), 'routing.');
   return result;
 }

@@ -12,7 +12,7 @@ import {
   priceForModel,
   type RouteCost,
 } from '../models.js';
-import { executeRoute, startRouteStream, type MessageStream } from '../route.js';
+import { executeRoute, startRouteStream, type MessageStream, withFloor, type FloorRetry } from '../route.js';
 import { term } from './term.js';
 import { usd } from './format.js';
 import { appendEvent } from './history.js';
@@ -36,6 +36,12 @@ export interface HandlerConfig {
   verbose: boolean;
   provider: Provider;
   models: Record<Tier, string>;
+  /** Configured ids below the automatic choice in `models`; absent disables the floor retry. */
+  floorModels?: Record<Tier, string>;
+  /** Which tiers follow the model list, for `/health`. */
+  autoTiers?: Record<Tier, boolean>;
+  /** An automatic model was refused with 403/404. */
+  onModelRejected?: (model: string) => void;
   /**
    * `route` | `observe` | `off` — see FileConfig.routingMode. `forceRoute`
    * below is derived from it (`route` -> true) and is what the routing
@@ -296,7 +302,8 @@ async function classify(
     cache = new LruCache(config.routing?.classifyCacheSize ?? DEFAULT_CLASSIFY_CACHE_SIZE);
     classifyCaches.set(config, cache);
   }
-  return classifyUnified(client, input, config.classifier, config.models.haiku, {
+  // The floor id: classifier errors are swallowed, so an unusable new Haiku would silently disable AI classification.
+  return classifyUnified(client, input, config.classifier, (config.floorModels ?? config.models).haiku, {
     ...config.routing,
     cache,
   });
@@ -491,13 +498,15 @@ export async function handleMessages(
       400,
     );
   }
+  // `models`, `pricing` and `defaultModel` are reassigned by the hourly refresh; one copy keeps a request on one generation.
+  const live: HandlerConfig = { ...config };
   const isStreaming = body.stream === true;
   const requestedModel = body.model as string | undefined;
 
   // Passthrough only for Anthropic provider with explicit model (not "auto"), unless --force-route
   const haikuPassthrough = config.routing?.passthroughHaiku === true && /haiku/i.test(requestedModel ?? '');
   if ((!config.forceRoute || haikuPassthrough) && config.provider === 'anthropic' && requestedModel && requestedModel !== 'auto') {
-    return proxyPassthrough(c, rawBody, requestedModel, isStreaming, config);
+    return proxyPassthrough(c, rawBody, requestedModel, isStreaming, live);
   }
 
   // Whether the request carries Claude Code's tool set. Separates a real agent
@@ -561,10 +570,10 @@ export async function handleMessages(
         { roles: config.roles, agents: config.agents },
       )
     : null;
-  const rolePin = roleDecision?.pinned && roleDecision.tier && config.models[roleDecision.tier] ? roleDecision.tier : null;
+  const rolePin = roleDecision?.pinned && roleDecision.tier && live.models[roleDecision.tier] ? roleDecision.tier : null;
   const classifyResult: ClassifyResult = rolePin
     ? { tier: rolePin, score: 0, method: 'role', ms: 0, confidence: 1, reason: roleDecision!.reason }
-    : pinTier && !isSubagent && hasTools && config.models[pinTier]
+    : pinTier && !isSubagent && hasTools && live.models[pinTier]
       ? { tier: pinTier, score: 0, method: 'pinned', ms: 0, confidence: 1, reason: 'session:coordinator-pinned' }
       : await classify(client, classifyInput, config);
   // Facts about the request that belong on the ledger row whatever decided the
@@ -606,7 +615,7 @@ export async function handleMessages(
 
   // Resolved here because `apiParams` has `model` stripped below — this is the
   // last point that still knows what the client actually asked for.
-  const baselineModel = resolveBaselineModel(requestedModel, config);
+  const baselineModel = resolveBaselineModel(requestedModel, live);
   // Pilotfish's resolved frontmatter pin, carried onto the ledger row so the
   // dashboard can tell "pin honored" from "router overrode it" by comparing
   // this to the billed model — nothing to compare when the client sent
@@ -614,15 +623,19 @@ export async function handleMessages(
   const pinnedModel = requestedModel && requestedModel !== 'auto' ? requestedModel : undefined;
 
   if (isStreaming) {
-    return handleStreaming(c, client, apiParams, tier, classifyResult, context, config, baselineModel, pinnedModel, anthropicBeta);
+    return handleStreaming(c, client, apiParams, tier, classifyResult, context, live, baselineModel, pinnedModel, anthropicBeta);
   }
 
-  return handleNonStreaming(c, client, apiParams, tier, classifyResult, context, config, baselineModel, pinnedModel, anthropicBeta);
+  return handleNonStreaming(c, client, apiParams, tier, classifyResult, context, live, baselineModel, pinnedModel, anthropicBeta);
 }
 
 /** SDK request options that relay the client's anthropic-beta header, if any. */
 function betaRequestOptions(anthropicBeta: string | undefined): { headers: Record<string, string> } | undefined {
   return anthropicBeta ? { headers: { 'anthropic-beta': anthropicBeta } } : undefined;
+}
+
+function floorRetry(config: HandlerConfig): FloorRetry | undefined {
+  return config.floorModels && { models: config.floorModels, onReject: config.onModelRejected };
 }
 
 async function handleNonStreaming(
@@ -645,6 +658,7 @@ async function handleNonStreaming(
     const result = await executeRoute(client, apiParams, tier, config.models, {
       fallbackOnRateLimit: false,
       requestOptions: reqOpts,
+      floor: floorRetry(config),
     });
 
     const cost = computeCosts(result.model, result.response.usage, config, baselineModel);
@@ -724,11 +738,16 @@ async function handleStreaming(
   try {
     // Same kernel the non-streaming path enters, stopping before the retry loop
     // — model resolution and parameter normalization were duplicated here.
-    ({ stream, model } = startRouteStream(client, apiParams, tier, config.models, {
-      requestOptions: betaRequestOptions(anthropicBeta),
-    }));
-    iterator = stream[Symbol.asyncIterator]();
-    first = await iterator.next();
+    // A rejection surfaces on the first pull, before anything is committed, so the floor retry fits here.
+    const opened = await withFloor(tier, config.models[tier], floorRetry(config), async (id) => {
+      const attempt = startRouteStream(client, apiParams, tier, { ...config.models, [tier]: id }, {
+        requestOptions: betaRequestOptions(anthropicBeta),
+      });
+      const events = attempt.stream[Symbol.asyncIterator]();
+      return { stream: attempt.stream, iterator: events, first: await events.next() };
+    });
+    ({ model } = opened);
+    ({ stream, iterator, first } = opened.value);
   } catch (err) {
     return apiErrorResponse(c, err);
   }

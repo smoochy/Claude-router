@@ -1,3 +1,5 @@
+import { TIER_ORDER } from '../models.js';
+import type { Tier } from '../types.js';
 import type { RouteEvent } from './route-event.js';
 
 /**
@@ -27,6 +29,8 @@ export interface HealthInfo {
   requests: number;
   lastTier: string | null;
   lastModel: string | null;
+  /** What each tier routes to right now, and whether it follows the model list. */
+  tierModels?: Record<Tier, { model: string; auto: boolean }>;
 }
 
 /** Build the `/health` payload from the current config and route history. */
@@ -38,6 +42,8 @@ export function buildHealth(
     sessionModel?: string;
     roleRouting?: boolean;
     version?: string;
+    models?: Record<Tier, string>;
+    autoTiers?: Record<Tier, boolean>;
   },
   history: RouteEvent[],
   // The lifetime count for this process. `history` is a bounded window, so its
@@ -59,6 +65,11 @@ export function buildHealth(
     requests: requestsServed,
     lastTier: last ? String(last.tier) : null,
     lastModel: last?.model ?? null,
+    ...(config.models && {
+      tierModels: Object.fromEntries(
+        TIER_ORDER.map((t) => [t, { model: config.models![t], auto: config.autoTiers?.[t] === true }]),
+      ) as HealthInfo['tierModels'],
+    }),
   };
 }
 

@@ -31,6 +31,7 @@ ClaudeRouter.send(params)
 - `src/classifier.ts` — AI classification via Haiku, hybrid mode, unified `classify()` entry point with LRU cache. Tier selection itself lives in `src/routing.ts`
 - `src/cache.ts` — Generic bounded `LruCache` (classification results, per-credential SDK clients)
 - `src/route.ts` — the routing-execution kernel, entered by all four routed paths: `executeRoute()` (normalize → create → rate-limit walk-up → escalation retry, returns a `RouteResult`) and `startRouteStream()` (validate → resolve model → normalize → open the stream, no retry). See Retry / escalation
+- `src/auto-models.ts` - automatic model updates (proxy only): `selectModels()` picks per tier from the list with the configured id as floor, `createModelUpdater()` reassigns `models`/`pricing`/`defaultModel` on the live config hourly; each request copies the config once. `withFloor()` in `src/route.ts` retries a refused automatic model on the floor
 - `src/totals.ts` — Shared route-event aggregation: `RouteTotals`, `emptyTotals()`, pure `foldOutcome(acc, e)` over the minimal `RouteOutcomeLike` shape (see Route aggregation)
 - `src/tracker.ts` — CostTracker folds each `RouteMeta` via `foldOutcome` into a `RouteTotals`, maps to `RouterStats` (O(1) memory; no per-call array)
 - `src/routing.ts` — `routeByEvidence()`: gate-based tier selection (see Routing)

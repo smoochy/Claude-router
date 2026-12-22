@@ -5,6 +5,8 @@ The ubiquitous language of **claude-router**. Use these terms exactly in code, c
 ## Core
 
 - **Tier** — a routing bucket: `haiku` | `sonnet` | `opus` | `fable`, ordered cheap→capable by `TIER_ORDER`. A tier is not a model ID; a tier resolves to a model per provider (`DEFAULT_MODELS`/`BEDROCK_MODELS`/`VERTEX_MODELS`, overridable by config `tiers`).
+- **Floor id** - a tier's configured model id, else its built-in default. Automatic selection never goes below it and falls back to it.
+- **Automatic model** - a newer id of the tier's family chosen from the model list instead of the floor id. A **rejected** model is an automatic model the API refused with 403 or 404; it is skipped until the next successful refresh.
 - **Family** — the pricing/identity class of a model ID (`haiku`/`sonnet`/`opus`/`fable`), matched by substring in `familyForModel`. Pricing is family-based so dated snapshots and `us.anthropic.*` IDs price correctly without a code change.
 - **Classifier** — the thing that maps a request to a Tier. Three modes: **heuristic** (conjunctive gates over request shape — `routeByEvidence`; there is no score), **ai** (Haiku returns 1–3), **hybrid** (gates, deferring to AI exactly when no gate fired and routing fell through to the default). Entry point: `classify()`. Never throws — AI failure falls back to heuristic. A request the coordinator-session pin decided carries `method: 'pinned'` and was never classified at all.
 - **Route** (verb) — pick a Tier, resolve its model, normalize params, call the API, escalate if the output is bad, account for cost. `executeRoute` (`route.ts`) is the shared execution kernel; `ClaudeRouter.send` and the proxy `handleNonStreaming` both call it (streaming paths don't — no retry once bytes flow).

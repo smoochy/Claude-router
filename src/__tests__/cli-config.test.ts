@@ -13,8 +13,7 @@ import {
   configFromOptions,
   suggestCommand,
   OPTIONS,
-  helpOptionLines,
-} from '../proxy/cli-config.js';
+  helpOptionLines, unknownConfigKeys } from '../proxy/cli-config.js';
 
 describe('parseServeArgs', () => {
   it('applies defaults with no args and no file config', () => {
@@ -67,12 +66,12 @@ describe('parseServeArgs', () => {
       '--provider', 'bedrock', '--region', 'eu-west-1', '--force-route',
     ]);
     assert.deepEqual(
-      { ...opts, tiers: undefined, pricing: undefined, routing: undefined, roles: undefined, agents: undefined },
+      { ...opts, tiers: undefined, autoUpdateModels: undefined, pricing: undefined, routing: undefined, roles: undefined, agents: undefined },
       {
         port: 4100, host: '127.0.0.1', verbose: true, classifier: 'heuristic', provider: 'bedrock',
         region: 'eu-west-1', routingMode: 'route', forceRoute: true, upstream: 'https://api.anthropic.com', sessionModel: '',
         restoreDelegation: true, captureSystemPrompt: false, roleRouting: 'on',
-        tiers: undefined, pricing: undefined, routing: undefined, roles: undefined, agents: undefined,
+        tiers: undefined, autoUpdateModels: undefined, pricing: undefined, routing: undefined, roles: undefined, agents: undefined,
       },
     );
   });
@@ -304,9 +303,21 @@ describe('shared install/start/init defaults', () => {
     assert.deepEqual(kept.routing, { passthroughHaiku: false });
   });
 
+  it('the scaffold turns automatic model updates on and keeps an existing opt-out', () => {
+    assert.equal(configFromOptions(parseServeArgs([])).autoUpdateModels, true);
+    assert.equal(configFromOptions(parseServeArgs([], { autoUpdateModels: false })).autoUpdateModels, false);
+    assert.deepEqual(parseServeArgs([], { autoUpdateModels: { opus: false } }).autoUpdateModels, { opus: false });
+  });
+
   it('serve args omit the derived and default routing flags', () => {
     assert.ok(!serveArgsFrom(parseServeArgs([])).includes('--force-route'));
     assert.deepEqual(serveArgsFrom(parseServeArgs(['--routing-mode', 'observe'])).slice(-2), ['--routing-mode', 'observe']);
   });
 });
 
+describe('autoUpdateModels keys', () => {
+  it('accepts the key and reports an unknown tier below it', () => {
+    assert.deepEqual(unknownConfigKeys({ autoUpdateModels: true }), []);
+    assert.deepEqual(unknownConfigKeys({ autoUpdateModels: { opsu: false } }), [{ path: 'autoUpdateModels.opsu', suggestion: 'autoUpdateModels.opus' }]);
+  });
+});
