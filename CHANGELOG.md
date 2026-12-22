@@ -7,6 +7,9 @@ This fork's own sections use the upstream version plus a `-smoo.<n>` prerelease 
 
 ## [Unreleased]
 
+### Fixed
+- `restoreDelegation` works again: Claude Code now ships "Do not spawn agents unless the user asks." inside the Agent tool's description, for every model, where the proxy did not look. That paragraph is removed from routed requests, the drift alarm counts only requests that offer the Agent tool, and `--capture-system-prompt` writes `{ system, tools }` instead of the `system` field alone.
+
 ## [0.4.1-smoo.11] - 2026-12-22
 
 ### Added

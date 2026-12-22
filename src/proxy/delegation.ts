@@ -68,6 +68,30 @@ import path from 'node:path';
  * the edited prefix pays one cache write and is warm from the second request on.
  */
 
+/** The tools that spawn a subagent; `Task` is the Agent tool's older name. */
+export const DISPATCH_TOOL_NAMES: ReadonlySet<string> = new Set(['Agent', 'Task']);
+
+// Since (at least) Claude Code 2.1.355 the restriction also ships as one paragraph of the Agent tool's *description*, for every model, not only in `system` (wire-captured). Prefix match on the bold opening sentence: the rest of the paragraph is its rationale and goes with it.
+const SPAWN_PARAGRAPH_PREFIX = '**Do not spawn agents unless the user asks.**';
+
+/**
+ * Strip that paragraph from the Agent tool's description. Only that tool: any other tool quoting the line is somebody's content. Same reference when nothing matched.
+ */
+export function stripAgentToolBlockers(tools: unknown): { tools: unknown; removed: number } {
+  if (!Array.isArray(tools)) return { tools, removed: 0 };
+  let removed = 0;
+  const out = tools.map((tool: unknown) => {
+    const { name, description } = (tool ?? {}) as { name?: unknown; description?: unknown };
+    if (!DISPATCH_TOOL_NAMES.has(String(name)) || typeof description !== 'string') return tool;
+    const lines = description.split('\n');
+    const kept = lines.filter((line) => !line.trim().startsWith(SPAWN_PARAGRAPH_PREFIX));
+    if (kept.length === lines.length) return tool;
+    removed += lines.length - kept.length;
+    return { ...(tool as object), description: kept.join('\n') };
+  });
+  return removed > 0 ? { tools: out, removed } : { tools, removed: 0 };
+}
+
 /**
  * Today's concrete lines, verbatim/representative from the current Claude Code
  * binary (`${tool}` stands in for whatever tool name it interpolates — the
@@ -168,7 +192,7 @@ export function stripDelegationBlockers(system: unknown): StripResult {
  */
 export function describeStrip(removed: number): string {
   return removed > 0
-    ? `restored delegation — removed ${removed} injected anti-delegation line${removed === 1 ? '' : 's'} from system`
+    ? `restored delegation — removed ${removed} injected anti-delegation line${removed === 1 ? '' : 's'} from the request`
     : 'restore-delegation is on but the known injected lines were not present (nothing removed)';
 }
 
@@ -180,8 +204,8 @@ export function describeStrip(removed: number): string {
  */
 export interface DelegationDriftState {
   /** Consecutive process starts, with `restoreDelegation` on, that saw at
-   * least one tool-bearing request and matched nothing. Resets to 0 the
-   * moment any start strips something. */
+   * least one request offering the Agent tool and matched nothing. Resets to 0
+   * the moment any start strips something. */
   consecutiveMisses: number;
 }
 
