@@ -1,6 +1,6 @@
 # Automatic model updates - design
 
-Status: draft, awaiting approval. Covers two repositories: `smoochy/Claude-router` (branch base `smoo/main`) and `smoochy/openrouter-model-list` (branch base `main`).
+Status: draft, awaiting approval. Covers `smoochy/Claude-router` (branch base `smoo/main`), `smoochy/openrouter-model-list` (branch base `main`) and the private infrastructure repository that publishes the list.
 
 ## Intent
 
@@ -38,8 +38,9 @@ Source of the model list:
 
 Getting the hourly list past the merge delay:
 
-1. **Publish to a separate branch (chosen here, for review).** The ruleset covers only the default branch, so the workflow can push with its own `GITHUB_TOKEN`. No secret and no policy change.
-2. Merge into `main` every hour. Needs the App key in this repository, which was removed on purpose, or a weaker ruleset.
+1. **Push to `main` from a private workflow (picked by the user).** The automation App already bypasses the ruleset and its key already lives in the private infrastructure repository, so no key returns to a public repository and no policy changes.
+2. Publish to a separate unprotected branch with `GITHUB_TOKEN`. No secret, but a second URL.
+3. Put the App key back into the public repository. Rejected: it was removed on purpose.
 
 Configured ids:
 
@@ -47,14 +48,13 @@ Configured ids:
 2. Automatic wins, global opt-out only. Less code, but no way to hold a single tier.
 3. Configured ids stay fixed. No effect on existing installs, because `install` writes the ids.
 
-## Design: openrouter-model-list
+## Design: publishing
 
-- New workflow `publish-anthropic-live.yml`: hourly cron at an off-peak minute plus `workflow_dispatch`, `contents: write`.
-- It runs `scripts/generate_anthropic_models.py` and compares `anthropic-models.json` with the copy on branch `anthropic-live`. If it differs, it commits that single file and pushes to `anthropic-live`. If not, it does nothing. The first run creates the branch.
-- The history file is not published there. The daily workflow and its pull request into `main` stay unchanged, so other consumers see no difference.
+- A workflow in the private infrastructure repository runs `scripts/generate_anthropic_models.py` from `openrouter-model-list` and, if the output changed, pushes `anthropic-models.json` and `history/anthropic-models.jsonl` to `main` with an App token.
+- It is triggered hourly by a small git-managed cron stack on the operator's server through `workflow_dispatch`. A GitHub `schedule` stays as a fallback only, because GitHub starts such runs hours late.
+- The daily `update-anthropic-models.yml` workflow in `openrouter-model-list` is removed. The other model lists are unchanged.
 - A pricing or fetch error fails the run and leaves the last published list in place, as today.
-- README documents the branch and its URL.
-- GitHub may delay or skip scheduled runs. Hourly is the target, not a guarantee.
+- The published URL does not change. README of `openrouter-model-list` documents the new cadence and publisher.
 
 ## Design: claude-router
 
@@ -85,7 +85,7 @@ Configured ids:
 - Each choice is calculated from the floor again, so withdrawing a model from the list also takes effect.
 - A refresh keeps the same config object and assigns a new `models` object and price table, so a request in flight cannot mix generations. User `pricing` entries keep priority.
 - Every change logs one line: tier, old id, new id.
-- `MODEL_LIST_URL` points to the `anthropic-live` branch. Cache and snapshot fallback stay. `scripts/refresh-pricing-snapshot.mjs` reads the same branch.
+- `MODEL_LIST_URL` is unchanged. Cache and snapshot fallback stay.
 - The routing classifier always calls the haiku floor id, because classifier errors are swallowed and an unusable new Haiku would silently disable AI classification.
 
 ### If an automatic model is rejected
@@ -112,18 +112,18 @@ The former-default mechanism (`FORMER_DEFAULT_MODELS`, `staleTierIds`, `applySta
 
 - The first request after a switch rebuilds the prompt cache for running sessions.
 - A new model in the same family may have a different price. The list carries it, and the savings figures follow.
-- The list generator fails as a whole when any model has no price, so a new model that needs a price alias delays the live branch until it is added.
+- The list generator fails as a whole when any model has no price, so a new model that needs a price alias delays the published list until it is added. Accepted by the user.
 
 ## Verification
 
 - Unit tests: version comparison (including dated ids, `4-20250514`, and a configured id newer than the list), deprecated and suffixed ids, all config forms, invalid values, provider restriction, failed refresh, start with a failed fetch (uses the cache), withdrawn model, floor retry for both request types, a rejected id staying rejected after a refresh, and a request failing on both ids rejecting nothing.
 - Full test suite, build and typecheck.
-- Live: dispatch the new workflow and read the published URL. Then run a proxy on a spare port against a stub upstream and a local list, change the list, and confirm that the routed model changes without a restart.
+- Live: let the trigger dispatch the workflow and read the published URL. Then run a proxy on a spare port against a stub upstream and a local list, change the list, and confirm that the routed model changes without a restart.
 - README, CHANGELOG and the `doctor` documentation are updated in the same pull requests.
 
 ## Order
 
-1. `openrouter-model-list`: workflow merged, branch `anthropic-live` exists and is readable.
+1. Publishing: workflow and trigger live, daily Anthropic workflow removed, a triggered run verified.
 2. `claude-router`: implementation, pull request into `smoo/main`, release.
 
 ## Left to the builder
