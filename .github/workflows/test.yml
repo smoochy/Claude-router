@@ -1,0 +1,66 @@
+name: test
+
+on:
+  push:
+    branches: [smoo/main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Cancel superseded PR runs, but never cancel a push run on master —
+  # doing so would leave a master commit with an incomplete status check.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Fast first signal: a single typecheck/build on Linux reports in well under
+  # a minute while the full OS × Node matrix is still spinning up.
+  typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node: [20, 22, 24]
+        # macOS runners are scarce; Node 20 and 22 are covered on Linux and Windows.
+        exclude:
+          - { os: macos-latest, node: 20 }
+          - { os: macos-latest, node: 22 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm test
+
+  # Coverage on one cell only; a report, not a gate. Node's built-in coverage
+  # keeps the dev dependency list at two packages.
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run test:coverage 2>&1 | tee coverage.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: coverage.txt
