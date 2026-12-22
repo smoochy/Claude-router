@@ -88,14 +88,15 @@ export interface FileConfig {
    */
   sessionModel?: Tier;
   /**
-   * Remove Claude Code's injected anti-delegation lines from the system prompt so
-   * subagents can be spawned again. Off by default — this is the one place the
-   * proxy edits a prompt. Only takes effect under forceRoute.
+   * Remove Claude Code's injected anti-delegation lines from the system prompt
+   * and the Agent tool's description so subagents can be spawned again. On by
+   * default; this is the one place the proxy edits a request's prompt. Only takes
+   * effect under forceRoute.
    */
   restoreDelegation?: boolean;
   /**
    * Opt-in diagnostic: on the next request that carries tools, write its raw
-   * `system` field to `~/.claude-router/captured-system-prompt.json` (one
+   * `system` and `tools` fields to `~/.claude-router/captured-system-prompt.json` (one
    * fixed, server-chosen path — never a client-supplied name) and stop. Off
    * by default and never flipped on by this file's own scaffolded defaults —
    * the written file is a full, unredacted Claude Code system prompt. Exists
@@ -238,7 +239,7 @@ export const OPTIONS: readonly OptionSpec[] = [
   // config.json never mentions this key unless someone turned it on. The file
   // it writes holds a full system prompt — see cli-config.ts's FileConfig doc.
   { key: 'captureSystemPrompt', flags: ['--capture-system-prompt'], kind: { type: 'boolean' }, default: false,
-    help: 'One-shot diagnostic: write the next tool-bearing request\'s raw system prompt to ~/.claude-router/captured-system-prompt.json, then stop (file holds a FULL system prompt — treat it as a secret)' },
+    help: 'One-shot diagnostic: write the next tool-bearing request\'s raw system prompt and tools to ~/.claude-router/captured-system-prompt.json, then stop (file holds a FULL system prompt — treat it as a secret)' },
   // An enum rather than a boolean: the table's booleans can only be switched on,
   // and "off" is the interesting value here (the A/B baseline for the ledger).
   { key: 'roleRouting', flags: ['--role-routing'], kind: { type: 'enum', values: ['on', 'off'] }, default: 'on',

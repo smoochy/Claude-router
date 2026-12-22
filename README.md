@@ -312,7 +312,7 @@ Options (install / start / restart / status / doctor):
   --port, -p <number>    Port (default: 4000)
   --host <address>       Bind address (default: 127.0.0.1 — local only)
   --routing-mode <mode>  route (default) | observe (pass through, still record) | off (pass through, record nothing). --force-route is an alias for route
-  --restore-delegation <bool>  Strip the injected "do not spawn agents" lines (default: on)
+  --restore-delegation   Strip the injected "do not spawn agents" lines (default: on; `"restoreDelegation": false` in config.json turns it off)
   --role-routing <on|off>  Route subagents by role (default: on)
   --session-model <tier> Pin the Claude Code coordinator session to a tier (haiku|sonnet|opus|fable); subagents still route. Off by default
   --verbose, -v          Log routing decisions

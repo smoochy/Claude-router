@@ -21,6 +21,8 @@ import { resolveRole } from '../roles.js';
 import { isValidSessionId } from './session-names.js';
 import {
   stripDelegationBlockers,
+  stripAgentToolBlockers,
+  DISPATCH_TOOL_NAMES,
   describeStrip,
   readDelegationDriftState,
   writeDelegationDriftState,
@@ -155,10 +157,10 @@ export function resetDelegationReport(): void {
  * persisted streak, and crossing {@link STALE_PATTERN_STREAK} upgrades the
  * neutral per-process line into a loud one. See src/proxy/delegation.ts.
  */
-function noteDelegationStrip(removed: number, hasTools: boolean, driftFile?: string): void {
+function noteDelegationStrip(removed: number, dispatchable: boolean, driftFile?: string): void {
   if (delegationStripReported) return;
-  // A tool-less request that matched nothing proves nothing — stay quiet.
-  if (removed === 0 && !hasTools) return;
+  // A request without the Agent tool that matched nothing proves nothing — stay quiet.
+  if (removed === 0 && !dispatchable) return;
   delegationStripReported = true;
   console.warn(`${term.dim('[claude-router]')} ${describeStrip(removed)}`);
 
@@ -173,8 +175,8 @@ function noteDelegationStrip(removed: number, hasTools: boolean, driftFile?: str
 }
 
 /**
- * Opt-in, one-shot: dump the next tool-bearing request's raw `system` field to
- * `path` so it can become delegation.ts's next test fixture. Off unless
+ * Opt-in, one-shot: dump the next tool-bearing request's raw `system` and
+ * `tools` fields to `path` so they can become delegation.ts's next test fixture. Off unless
  * `config.captureSystemPromptFile` is set (see `--capture-system-prompt`).
  * **The written file contains a full, unredacted system prompt** — treat it
  * like a secret.
@@ -183,14 +185,14 @@ let systemPromptCaptured = false;
 export function resetSystemPromptCapture(): void {
   systemPromptCaptured = false;
 }
-function captureSystemPromptIfRequested(filePath: string | undefined, system: unknown, hasTools: boolean): void {
+function captureSystemPromptIfRequested(filePath: string | undefined, system: unknown, tools: unknown, hasTools: boolean): void {
   if (!filePath || systemPromptCaptured || !hasTools) return;
   systemPromptCaptured = true;
   try {
     // Same convention as daemon.ts's writeDaemonState: the directory may not
     // exist yet on a first `start` with no prior `init`.
     fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(filePath, JSON.stringify(system, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.writeFileSync(filePath, JSON.stringify({ system, tools }, null, 2), { encoding: 'utf8', mode: 0o600 });
     console.warn(`${term.dim('[claude-router]')} captured a system prompt to ${filePath} — it contains a FULL, unredacted prompt; delete it once you're done with it`);
   } catch (err) {
     console.warn(`${term.dim('[claude-router]')} could not write captured system prompt to ${filePath}: ${String(err)}`);
@@ -224,8 +226,6 @@ export function knownAgentType(agentId: string | undefined): string | undefined 
 export function clearAgentRegistry(): void {
   agentRegistry.clear();
 }
-
-const DISPATCH_TOOL_NAMES = new Set(['Agent', 'Task']);
 
 /** Was the Agent tool among the tools offered on this request? */
 function offersDispatch(tools: unknown): boolean {
@@ -516,15 +516,17 @@ export async function handleMessages(
   // Opt-in diagnostic, independent of restoreDelegation: capture the *raw*
   // prompt (before any stripping below) so the fixture reflects what the
   // vendor actually sends, not what this proxy already edited out of it.
-  captureSystemPromptIfRequested(config.captureSystemPromptFile, body.system, hasTools);
+  captureSystemPromptIfRequested(config.captureSystemPromptFile, body.system, body.tools, hasTools);
 
-  // Restore delegation before anything reads `system`: the injected lines are not
+  // Restore delegation before anything reads `system` or `tools`: the injected lines are not
   // the user's instruction and must not reach the model — nor influence routing.
   // Routed path only; passthrough forwards the client's exact bytes by contract.
   if (config.restoreDelegation) {
     const stripped = stripDelegationBlockers(body.system);
     if (stripped.removed > 0) body.system = stripped.system;
-    noteDelegationStrip(stripped.removed, hasTools, config.delegationDriftFile);
+    const agent = stripAgentToolBlockers(body.tools);
+    if (agent.removed > 0) body.tools = agent.tools as typeof body.tools;
+    noteDelegationStrip(stripped.removed + agent.removed, offersDispatch(body.tools), config.delegationDriftFile);
   }
 
   // Coordinator-session pin (Claude Code): a request WITHOUT x-claude-code-agent-id
